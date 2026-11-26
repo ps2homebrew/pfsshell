@@ -295,7 +295,6 @@ static int do_initialize(context_t *ctx, int argc, char *argv[])
     }
 }
 
-/*
 static int do_mkpfs(context_t *ctx, int argc, char *argv[])
 {
 #define PFS_ZONE_SIZE 8192
@@ -311,7 +310,7 @@ static int do_mkpfs(context_t *ctx, int argc, char *argv[])
         fprintf(stderr, "(!) %s: %s.\n", tmp, strerror(-result));
     return (result);
 }
-*/
+
 
 /* PFS, CFS, HDL, REISER, EXT2, EXT2SWAP, MBR */
 
@@ -740,7 +739,7 @@ static int exec(void *data, int argc, char *argv[])
         {"initialize", 0, need_device + need_no_mount, &do_initialize},
         {"initialize", 1, need_device + need_no_mount, &do_initialize},
         {"mkpart", 3, need_device, &do_mkpart},
-        /* {"mkpfs", 1, need_device, &do_mkpfs}, */
+        {"mkpfs", 1, need_device, &do_mkpfs},
         {"mount", 1, need_device + need_no_mount, &do_mount},
         {"umount", 0, need_device + need_mount, &do_umount},
         {"ls", 0, need_device, &do_ls},
