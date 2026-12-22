@@ -25,6 +25,7 @@ pfsshell_src = [
 	'src/hl.c',
 	'src/host_adapter.c',
 	'src/util.c',
+	'src/apa_meta.c',
 	'src/shell.c',
 ]
 pfsshell_cflags = []
@@ -92,6 +93,7 @@ endif
 if get_option('enable_pfs2tar') == true
 pfs2tar_src = [
     'src/pfs2tar.c',
+    'src/apa_meta.c',
 ]
 pfs2tar_cflags = []
 if host_system == 'linux'

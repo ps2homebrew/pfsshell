@@ -12,6 +12,7 @@
 #endif
 
 #include "iomanX_port.h"
+#include "apa_meta.h"
 
 #define IOMANX_PATH_MAX    256
 #define IOMANX_MOUNT_POINT "pfs0:"
@@ -253,6 +254,36 @@ static void tar_checksum(const char b[END], char *chk)
 
 static FILE *tarfile_handle = NULL;
 
+static int tar_write_buffer(const char *tar_path, const void *data, size_t size)
+{
+    char b[END] = {0};
+    size_t pathlen = strlen(tar_path);
+    if (pathlen == 0 || pathlen > 100) {
+        fprintf(stderr, "(!) %s: metadata path too long.\n", tar_path);
+        return -1;
+    }
+
+    memcpy(b + MAGIC, "ustar\x00", 6);
+    memcpy(b + VERS, "00", 2);
+    memcpy(b + NAME, tar_path, pathlen);
+    snprintf(b + MODE, 8, "%.7o", 0100644u);
+    snprintf(b + SIZE, 12, "%.11o", (unsigned int)size);
+    snprintf(b + MTIME, 12, "%.11o", (unsigned int)time(NULL));
+    b[TYPE] = '0';
+    tar_checksum(b, b + CHK);
+
+    fwrite(b, END, 1, tarfile_handle);
+    if (size > 0) {
+        fwrite(data, 1, size, tarfile_handle);
+        size_t rem = size % END;
+        if (rem != 0) {
+            char pad[END] = {0};
+            fwrite(pad, 1, END - rem, tarfile_handle);
+        }
+    }
+    return 0;
+}
+
 static int tar_c_file(path_info_t *pi, const char *in_path, const iox_stat_t *st)
 {
     int l = END;
@@ -359,6 +390,35 @@ static int tar_part(const char *arg)
                     char prefix_path[256];
 
                     snprintf(mount_point, sizeof(mount_point), "hdd0:%s", de.name);
+                    snprintf(prefix_path, sizeof(prefix_path), "%s/", de.name);
+
+                    {
+                        uint8_t *attr_buf = NULL;
+                        size_t attr_size = 0;
+                        int ar = apa_read_attr(de.name, &attr_buf, &attr_size);
+                        if (ar > 0 && attr_buf != NULL) {
+                            char meta_path[512];
+                            snprintf(meta_path, sizeof(meta_path), "%s%s", prefix_path, APA_ATTR_FILENAME);
+                            printf("Archiving APA attribute area: %s (%zu bytes)\n", meta_path, attr_size);
+                            tar_write_buffer(meta_path, attr_buf, attr_size);
+                            free(attr_buf);
+                        } else if (ar < 0) {
+                            fprintf(stderr, "(!) %s: failed to read APA attribute area (%d).\n", de.name, ar);
+                        }
+                    }
+
+                    if (de.stat.private_5 != 0) {
+                        uint8_t pwd[APA_PWD_SIZE];
+                        int pr = apa_read_pwd(de.stat.private_5, pwd);
+                        if (pr == 0) {
+                            char meta_path[512];
+                            snprintf(meta_path, sizeof(meta_path), "%s%s", prefix_path, APA_PWD_FILENAME);
+                            printf("Archiving APA raw passwords: %s (%u bytes)\n", meta_path, APA_PWD_SIZE);
+                            tar_write_buffer(meta_path, pwd, APA_PWD_SIZE);
+                        } else {
+                            fprintf(stderr, "(!) %s: failed to read APA passwords (%d).\n", de.name, pr);
+                        }
+                    }
 
                     result = iomanX_mount(IOMANX_MOUNT_POINT, mount_point, FIO_MT_RDONLY, NULL, 0);
                     if (result < 0) {
@@ -366,7 +426,6 @@ static int tar_part(const char *arg)
                         continue;
                     }
 
-                    snprintf(prefix_path, sizeof(prefix_path), "%s/", de.name);
                     wrapped_ftw(prefix_path, IOMANX_MOUNT_POINT "/", tar_c_file);
 
                     iomanX_umount(IOMANX_MOUNT_POINT);
@@ -443,7 +502,9 @@ static int restore_from_tar(const char *pfs_mount_path, const char *prefix_path)
         }
         const char *rel_path = name + prefix_len;
 
-        if (*rel_path == '\0') {
+        if (*rel_path == '\0' ||
+            strcmp(rel_path, APA_ATTR_FILENAME) == 0 ||
+            strcmp(rel_path, APA_PWD_FILENAME) == 0) {
             fseek(tarfile_handle, ((size + 511) / 512) * 512, SEEK_CUR);
             continue;
         }
@@ -536,6 +597,67 @@ static int restore_from_tar(const char *pfs_mount_path, const char *prefix_path)
     return 0;
 }
 
+static int restore_apa_meta_from_tar(const char *part_name, uint32_t part_start_lba, const char *prefix_path)
+{
+    char header[512];
+    size_t prefix_len = strlen(prefix_path);
+    fseek(tarfile_handle, 0, SEEK_SET);
+
+    while (fread(header, 1, 512, tarfile_handle) == 512) {
+        if (header[0] == '\0')
+            break;
+
+        char name[256] = {0};
+        strncpy(name, header + NAME, 100);
+        if (name[0] == '\0')
+            continue;
+
+        char size_str[13] = {0};
+        strncpy(size_str, header + SIZE, 12);
+        unsigned int size = (unsigned int)strtol(size_str, NULL, 8);
+        size_t padded_size = ((size + 511u) / 512u) * 512u;
+
+        if (strncmp(name, prefix_path, prefix_len) != 0) {
+            fseek(tarfile_handle, (long)padded_size, SEEK_CUR);
+            continue;
+        }
+
+        const char *rel_path = name + prefix_len;
+        if (strcmp(rel_path, APA_ATTR_FILENAME) == 0 && size > 0 && size <= APA_ATTR_MAX_SIZE) {
+            uint8_t *buf = (uint8_t *)malloc(size);
+            if (buf && fread(buf, 1, size, tarfile_handle) == size) {
+                int r = apa_write_attr(part_name, buf, size, overwrite_mode);
+                if (r > 0)
+                    printf("Restored APA attribute area: %s (%u bytes)\n", part_name, size);
+                else if (r == 0)
+                    printf("Skipping existing APA attribute area: %s\n", part_name);
+                else
+                    fprintf(stderr, "(!) Failed to restore APA attribute area on %s (%d)\n", part_name, r);
+            }
+            free(buf);
+            if (padded_size > size)
+                fseek(tarfile_handle, (long)(padded_size - size), SEEK_CUR);
+        } else if (strcmp(rel_path, APA_PWD_FILENAME) == 0 && size == APA_PWD_SIZE && part_start_lba != 0) {
+            uint8_t pwd[APA_PWD_SIZE];
+            if (fread(pwd, 1, APA_PWD_SIZE, tarfile_handle) == APA_PWD_SIZE) {
+                int r = apa_write_pwd(part_start_lba, pwd, overwrite_mode);
+                if (r > 0)
+                    printf("Restored APA raw passwords: %s (%u bytes)\n", part_name, APA_PWD_SIZE);
+                else if (r == 0)
+                    printf("Skipping existing APA passwords: %s\n", part_name);
+                else
+                    fprintf(stderr, "(!) Failed to restore APA passwords on %s (%d)\n", part_name, r);
+            }
+            if (padded_size > size)
+                fseek(tarfile_handle, (long)(padded_size - size), SEEK_CUR);
+        } else {
+            fseek(tarfile_handle, (long)padded_size, SEEK_CUR);
+        }
+    }
+
+    return 0;
+}
+
 static int part_tar(const char *arg)
 {
     int retval = 0;
@@ -558,10 +680,13 @@ static int part_tar(const char *arg)
                         continue;
                     }
 
+                    snprintf(mount_point, sizeof(mount_point), "hdd0:%s", de.name);
                     snprintf(prefix_path, sizeof(prefix_path), "%s/", de.name);
                     restore_from_tar(IOMANX_MOUNT_POINT "/", prefix_path);
 
                     iomanX_umount(IOMANX_MOUNT_POINT);
+
+                    restore_apa_meta_from_tar(de.name, de.stat.private_5, prefix_path);
                 }
             }
         }

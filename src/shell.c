@@ -7,6 +7,7 @@
 
 #include "util.h"
 #include "iomanX_port.h"
+#include "apa_meta.h"
 #include "hl.h"
 
 unsigned int total_sectors = 0;
@@ -689,6 +690,130 @@ static int do_rmpart(context_t *ctx, int argc, char *argv[])
     return (result);
 }
 
+static int do_getapa(context_t *ctx, int argc, char *argv[])
+{
+    uint8_t *buf = NULL;
+    size_t size = 0;
+    int r = apa_read_attr(argv[1], &buf, &size);
+    if (r < 0) {
+        fprintf(stderr, "(!) %s: %s.\n", argv[1], strerror(-r));
+        return r;
+    }
+    if (r == 0 || !buf) {
+        fprintf(stderr, "(!) %s: no PS2ICON3D attribute area found.\n", argv[1]);
+        return -ENOENT;
+    }
+    FILE *f = fopen(argv[2], "wb");
+    if (!f) {
+        free(buf);
+        fprintf(stderr, "(!) %s: %s.\n", argv[2], strerror(errno));
+        return -errno;
+    }
+    size_t w = fwrite(buf, 1, size, f);
+    fclose(f);
+    free(buf);
+    if (w != size)
+        return -EIO;
+    printf("Saved %zu bytes to %s\n", size, argv[2]);
+    return 0;
+}
+
+static int do_putapa(context_t *ctx, int argc, char *argv[])
+{
+    FILE *f = fopen(argv[2], "rb");
+    if (!f) {
+        fprintf(stderr, "(!) %s: %s.\n", argv[2], strerror(errno));
+        return -errno;
+    }
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (sz <= 0 || (size_t)sz > APA_ATTR_MAX_SIZE) {
+        fclose(f);
+        fprintf(stderr, "(!) Invalid attribute area size: %ld\n", sz);
+        return -EINVAL;
+    }
+    uint8_t *buf = (uint8_t *)malloc((size_t)sz);
+    if (!buf) {
+        fclose(f);
+        return -ENOMEM;
+    }
+    size_t rlen = fread(buf, 1, (size_t)sz, f);
+    fclose(f);
+    if (rlen != (size_t)sz) {
+        free(buf);
+        return -EIO;
+    }
+    int r = apa_write_attr(argv[1], buf, (size_t)sz, true);
+    free(buf);
+    if (r < 0) {
+        fprintf(stderr, "(!) %s: %s.\n", argv[1], strerror(-r));
+        return r;
+    }
+    printf("Wrote %ld bytes to hdd0:%s attribute area\n", sz, argv[1]);
+    return 0;
+}
+
+static int do_getpwd(context_t *ctx, int argc, char *argv[])
+{
+    char dev[256];
+    iox_stat_t st;
+    snprintf(dev, sizeof(dev), "hdd0:%s", argv[1]);
+    int r = iomanX_getstat(dev, &st);
+    if (r < 0) {
+        fprintf(stderr, "(!) %s: %s.\n", dev, strerror(-r));
+        return r;
+    }
+    uint8_t pwd[APA_PWD_SIZE];
+    r = apa_read_pwd(st.private_5, pwd);
+    if (r < 0) {
+        fprintf(stderr, "(!) %s: failed to read APA passwords (%d).\n", dev, r);
+        return r;
+    }
+    FILE *f = fopen(argv[2], "wb");
+    if (!f) {
+        fprintf(stderr, "(!) %s: %s.\n", argv[2], strerror(errno));
+        return -errno;
+    }
+    size_t w = fwrite(pwd, 1, APA_PWD_SIZE, f);
+    fclose(f);
+    if (w != APA_PWD_SIZE)
+        return -EIO;
+    printf("Saved %u raw password bytes to %s\n", APA_PWD_SIZE, argv[2]);
+    return 0;
+}
+
+static int do_putpwd(context_t *ctx, int argc, char *argv[])
+{
+    FILE *f = fopen(argv[2], "rb");
+    if (!f) {
+        fprintf(stderr, "(!) %s: %s.\n", argv[2], strerror(errno));
+        return -errno;
+    }
+    uint8_t pwd[APA_PWD_SIZE];
+    size_t rlen = fread(pwd, 1, APA_PWD_SIZE, f);
+    fclose(f);
+    if (rlen != APA_PWD_SIZE) {
+        fprintf(stderr, "(!) %s: must be exactly %u bytes.\n", argv[2], APA_PWD_SIZE);
+        return -EINVAL;
+    }
+    char dev[256];
+    iox_stat_t st;
+    snprintf(dev, sizeof(dev), "hdd0:%s", argv[1]);
+    int r = iomanX_getstat(dev, &st);
+    if (r < 0) {
+        fprintf(stderr, "(!) %s: %s.\n", dev, strerror(-r));
+        return r;
+    }
+    r = apa_write_pwd(st.private_5, pwd, true);
+    if (r < 0) {
+        fprintf(stderr, "(!) %s: failed to write APA passwords (%d).\n", dev, r);
+        return r;
+    }
+    printf("Wrote %u raw password bytes to %s\n", APA_PWD_SIZE, dev);
+    return 0;
+}
+
 static int do_help(context_t *ctx, int argc, char *argv[])
 {
     fputs(
@@ -714,6 +839,10 @@ static int do_help(context_t *ctx, int argc, char *argv[])
         "rm <file_name> - delete a file;\n"
         "rename <curr_name> <new_name> - rename a file/dir/partition.\n"
         "rmpart <part_name> - remove partition (destructive).\n"
+        "getapa <part_name> <local_file> - dump PS2ICON3D attribute area (unmounted).\n"
+        "putapa <part_name> <local_file> - write PS2ICON3D attribute area (unmounted).\n"
+        "getpwd <part_name> <local_file> - dump raw 16-byte APA passwords (unmounted).\n"
+        "putpwd <part_name> <local_file> - write raw 16-byte APA passwords (unmounted).\n"
         "df - no mount: display free space on the whole HDD; mount: display free space on partition.\n"
         "exit/quit/bye - exits the program. (Do this before you unplug your HDD)\n",
         stderr);
@@ -752,6 +881,10 @@ static int exec(void *data, int argc, char *argv[])
         {"put", 1, need_device + need_mount, &do_put},
         {"rm", 1, need_device + need_mount, &do_rm},
         {"rmpart", 1, need_device, &do_rmpart},
+        {"getapa", 2, need_device + need_no_mount, &do_getapa},
+        {"putapa", 2, need_device + need_no_mount, &do_putapa},
+        {"getpwd", 2, need_device + need_no_mount, &do_getpwd},
+        {"putpwd", 2, need_device + need_no_mount, &do_putpwd},
         {"df", 0, need_device, &do_df},
         {"rename", 2, need_device, &do_rename},
         {"help", 0, no_req, &do_help},

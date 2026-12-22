@@ -37,6 +37,7 @@ libapa_deps = [
 libapa_c_args = [
 	'-DAPA_POSIX_VER',
 	'-DAPA_USE_ATAD',
+	'-DAPA_STAT_RETURN_PART_LBA',
 ]
 libapa = static_library(
 	'apa',
