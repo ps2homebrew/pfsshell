@@ -604,8 +604,6 @@ static int restore_apa_meta_from_tar(const char *part_name, uint32_t part_start_
     size_t prefix_len = strlen(prefix_path);
     apa_attr_parts_t parts;
     bool has_parts = false;
-    uint8_t *legacy_buf = NULL;
-    size_t legacy_size = 0;
 
     memset(&parts, 0, sizeof(parts));
     fseek(tarfile_handle, 0, SEEK_SET);
@@ -643,17 +641,6 @@ static int restore_apa_meta_from_tar(const char *part_name, uint32_t part_start_
             }
             if (padded_size > size)
                 fseek(tarfile_handle, (long)(padded_size - size), SEEK_CUR);
-        } else if (strcmp(rel_path, APA_ATTR_FILENAME) == 0 && size > 0 && size <= APA_ATTR_MAX_SIZE) {
-            uint8_t *buf = (uint8_t *)malloc(size);
-            if (buf && fread(buf, 1, size, tarfile_handle) == size) {
-                free(legacy_buf);
-                legacy_buf = buf;
-                legacy_size = size;
-            } else {
-                free(buf);
-            }
-            if (padded_size > size)
-                fseek(tarfile_handle, (long)(padded_size - size), SEEK_CUR);
         } else if (strcmp(rel_path, APA_PWD_FILENAME) == 0 && size == APA_PWD_SIZE && part_start_lba != 0) {
             uint8_t pwd[APA_PWD_SIZE];
             if (fread(pwd, 1, APA_PWD_SIZE, tarfile_handle) == APA_PWD_SIZE) {
@@ -680,18 +667,9 @@ static int restore_apa_meta_from_tar(const char *part_name, uint32_t part_start_
             printf("Skipping existing APA attribute area: %s\n", part_name);
         else
             fprintf(stderr, "(!) Failed to restore APA attribute files on %s (%d)\n", part_name, r);
-    } else if (legacy_buf != NULL) {
-        int r = apa_write_attr(part_name, legacy_buf, legacy_size, overwrite_mode);
-        if (r > 0)
-            printf("Restored APA attribute area: %s (%zu bytes)\n", part_name, legacy_size);
-        else if (r == 0)
-            printf("Skipping existing APA attribute area: %s\n", part_name);
-        else
-            fprintf(stderr, "(!) Failed to restore APA attribute area on %s (%d)\n", part_name, r);
     }
 
     apa_attr_parts_free(&parts);
-    free(legacy_buf);
     return 0;
 }
 

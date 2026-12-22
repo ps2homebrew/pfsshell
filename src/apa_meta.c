@@ -41,8 +41,7 @@ bool apa_is_meta_filename(const char *rel_path)
 {
     if (apa_attr_slot_from_filename(rel_path) >= 0)
         return true;
-    return strcmp(rel_path, APA_PWD_FILENAME) == 0 ||
-           strcmp(rel_path, APA_ATTR_FILENAME) == 0;
+    return strcmp(rel_path, APA_PWD_FILENAME) == 0;
 }
 
 static uint32_t read_u32_le(const uint8_t *p)

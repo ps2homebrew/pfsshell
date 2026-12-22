@@ -4,7 +4,6 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define APA_ATTR_FILENAME    ".apa_attr.bin"
 #define APA_PWD_FILENAME     ".apa_pwd.bin"
 #define APA_ATTR_SLOT_COUNT  6u
 #define APA_SYSCNF_FILENAME  ".apa_system.cnf"
