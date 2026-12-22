@@ -690,6 +690,84 @@ static int do_rmpart(context_t *ctx, int argc, char *argv[])
     return (result);
 }
 
+static int do_getsyscnf(context_t *ctx, int argc, char *argv[])
+{
+    apa_attr_parts_t parts;
+    int r = apa_read_attr_parts(argv[1], &parts);
+    if (r < 0) {
+        fprintf(stderr, "(!) %s: %s.\n", argv[1], strerror(-r));
+        return r;
+    }
+    if (r == 0 || !parts.data[0] || parts.size[0] == 0) {
+        apa_attr_parts_free(&parts);
+        fprintf(stderr, "(!) %s: no SYSTEM.CNF in PS2ICON3D attribute area.\n", argv[1]);
+        return -ENOENT;
+    }
+    FILE *f = fopen(argv[2], "wb");
+    if (!f) {
+        apa_attr_parts_free(&parts);
+        fprintf(stderr, "(!) %s: %s.\n", argv[2], strerror(errno));
+        return -errno;
+    }
+    size_t w = fwrite(parts.data[0], 1, parts.size[0], f);
+    fclose(f);
+    size_t saved = parts.size[0];
+    apa_attr_parts_free(&parts);
+    if (w != saved)
+        return -EIO;
+    printf("Saved %zu bytes to %s\n", saved, argv[2]);
+    return 0;
+}
+
+static int do_putsyscnf(context_t *ctx, int argc, char *argv[])
+{
+    FILE *f = fopen(argv[2], "rb");
+    if (!f) {
+        fprintf(stderr, "(!) %s: %s.\n", argv[2], strerror(errno));
+        return -errno;
+    }
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (sz <= 0 || (size_t)sz > APA_ATTR_MAX_SIZE) {
+        fclose(f);
+        fprintf(stderr, "(!) Invalid SYSTEM.CNF size: %ld\n", sz);
+        return -EINVAL;
+    }
+    uint8_t *buf = (uint8_t *)malloc((size_t)sz);
+    if (!buf) {
+        fclose(f);
+        return -ENOMEM;
+    }
+    size_t rlen = fread(buf, 1, (size_t)sz, f);
+    fclose(f);
+    if (rlen != (size_t)sz) {
+        free(buf);
+        return -EIO;
+    }
+
+    apa_attr_parts_t parts;
+    memset(&parts, 0, sizeof(parts));
+    int r = apa_read_attr_parts(argv[1], &parts);
+    if (r < 0) {
+        free(buf);
+        fprintf(stderr, "(!) %s: %s.\n", argv[1], strerror(-r));
+        return r;
+    }
+    free(parts.data[0]);
+    parts.data[0] = buf;
+    parts.size[0] = (size_t)sz;
+
+    r = apa_write_attr_parts(argv[1], &parts, true);
+    apa_attr_parts_free(&parts);
+    if (r < 0) {
+        fprintf(stderr, "(!) %s: %s.\n", argv[1], strerror(-r));
+        return r;
+    }
+    printf("Updated SYSTEM.CNF (%ld bytes) on hdd0:%s\n", sz, argv[1]);
+    return 0;
+}
+
 static int do_getapa(context_t *ctx, int argc, char *argv[])
 {
     uint8_t *buf = NULL;
@@ -841,6 +919,8 @@ static int do_help(context_t *ctx, int argc, char *argv[])
         "rmpart <part_name> - remove partition (destructive).\n"
         "getapa <part_name> <local_file> - dump PS2ICON3D attribute area (unmounted).\n"
         "putapa <part_name> <local_file> - write PS2ICON3D attribute area (unmounted).\n"
+        "getsyscnf <part_name> <local_file> - dump SYSTEM.CNF from attribute area (unmounted).\n"
+        "putsyscnf <part_name> <local_file> - update SYSTEM.CNF in attribute area (unmounted).\n"
         "getpwd <part_name> <local_file> - dump raw 16-byte APA passwords (unmounted).\n"
         "putpwd <part_name> <local_file> - write raw 16-byte APA passwords (unmounted).\n"
         "df - no mount: display free space on the whole HDD; mount: display free space on partition.\n"
@@ -883,6 +963,8 @@ static int exec(void *data, int argc, char *argv[])
         {"rmpart", 1, need_device, &do_rmpart},
         {"getapa", 2, need_device + need_no_mount, &do_getapa},
         {"putapa", 2, need_device + need_no_mount, &do_putapa},
+        {"getsyscnf", 2, need_device + need_no_mount, &do_getsyscnf},
+        {"putsyscnf", 2, need_device + need_no_mount, &do_putsyscnf},
         {"getpwd", 2, need_device + need_no_mount, &do_getpwd},
         {"putpwd", 2, need_device + need_no_mount, &do_putpwd},
         {"df", 0, need_device, &do_df},

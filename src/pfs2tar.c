@@ -393,15 +393,18 @@ static int tar_part(const char *arg)
                     snprintf(prefix_path, sizeof(prefix_path), "%s/", de.name);
 
                     {
-                        uint8_t *attr_buf = NULL;
-                        size_t attr_size = 0;
-                        int ar = apa_read_attr(de.name, &attr_buf, &attr_size);
-                        if (ar > 0 && attr_buf != NULL) {
-                            char meta_path[512];
-                            snprintf(meta_path, sizeof(meta_path), "%s%s", prefix_path, APA_ATTR_FILENAME);
-                            printf("Archiving APA attribute area: %s (%zu bytes)\n", meta_path, attr_size);
-                            tar_write_buffer(meta_path, attr_buf, attr_size);
-                            free(attr_buf);
+                        apa_attr_parts_t parts;
+                        int ar = apa_read_attr_parts(de.name, &parts);
+                        if (ar > 0) {
+                            for (size_t i = 0; i < APA_ATTR_SLOT_COUNT; ++i) {
+                                if (parts.data[i] != NULL && parts.size[i] > 0) {
+                                    char meta_path[512];
+                                    snprintf(meta_path, sizeof(meta_path), "%s%s", prefix_path, apa_attr_slot_names[i]);
+                                    printf("Archiving APA %s: %s (%zu bytes)\n", apa_attr_slot_names[i], meta_path, parts.size[i]);
+                                    tar_write_buffer(meta_path, parts.data[i], parts.size[i]);
+                                }
+                            }
+                            apa_attr_parts_free(&parts);
                         } else if (ar < 0) {
                             fprintf(stderr, "(!) %s: failed to read APA attribute area (%d).\n", de.name, ar);
                         }
@@ -502,9 +505,7 @@ static int restore_from_tar(const char *pfs_mount_path, const char *prefix_path)
         }
         const char *rel_path = name + prefix_len;
 
-        if (*rel_path == '\0' ||
-            strcmp(rel_path, APA_ATTR_FILENAME) == 0 ||
-            strcmp(rel_path, APA_PWD_FILENAME) == 0) {
+        if (*rel_path == '\0' || apa_is_meta_filename(rel_path)) {
             fseek(tarfile_handle, ((size + 511) / 512) * 512, SEEK_CUR);
             continue;
         }
@@ -601,6 +602,12 @@ static int restore_apa_meta_from_tar(const char *part_name, uint32_t part_start_
 {
     char header[512];
     size_t prefix_len = strlen(prefix_path);
+    apa_attr_parts_t parts;
+    bool has_parts = false;
+    uint8_t *legacy_buf = NULL;
+    size_t legacy_size = 0;
+
+    memset(&parts, 0, sizeof(parts));
     fseek(tarfile_handle, 0, SEEK_SET);
 
     while (fread(header, 1, 512, tarfile_handle) == 512) {
@@ -623,18 +630,28 @@ static int restore_apa_meta_from_tar(const char *part_name, uint32_t part_start_
         }
 
         const char *rel_path = name + prefix_len;
-        if (strcmp(rel_path, APA_ATTR_FILENAME) == 0 && size > 0 && size <= APA_ATTR_MAX_SIZE) {
+        int slot = apa_attr_slot_from_filename(rel_path);
+        if (slot >= 0 && size > 0 && size <= APA_ATTR_MAX_SIZE) {
             uint8_t *buf = (uint8_t *)malloc(size);
             if (buf && fread(buf, 1, size, tarfile_handle) == size) {
-                int r = apa_write_attr(part_name, buf, size, overwrite_mode);
-                if (r > 0)
-                    printf("Restored APA attribute area: %s (%u bytes)\n", part_name, size);
-                else if (r == 0)
-                    printf("Skipping existing APA attribute area: %s\n", part_name);
-                else
-                    fprintf(stderr, "(!) Failed to restore APA attribute area on %s (%d)\n", part_name, r);
+                free(parts.data[slot]);
+                parts.data[slot] = buf;
+                parts.size[slot] = size;
+                has_parts = true;
+            } else {
+                free(buf);
             }
-            free(buf);
+            if (padded_size > size)
+                fseek(tarfile_handle, (long)(padded_size - size), SEEK_CUR);
+        } else if (strcmp(rel_path, APA_ATTR_FILENAME) == 0 && size > 0 && size <= APA_ATTR_MAX_SIZE) {
+            uint8_t *buf = (uint8_t *)malloc(size);
+            if (buf && fread(buf, 1, size, tarfile_handle) == size) {
+                free(legacy_buf);
+                legacy_buf = buf;
+                legacy_size = size;
+            } else {
+                free(buf);
+            }
             if (padded_size > size)
                 fseek(tarfile_handle, (long)(padded_size - size), SEEK_CUR);
         } else if (strcmp(rel_path, APA_PWD_FILENAME) == 0 && size == APA_PWD_SIZE && part_start_lba != 0) {
@@ -655,6 +672,26 @@ static int restore_apa_meta_from_tar(const char *part_name, uint32_t part_start_
         }
     }
 
+    if (has_parts) {
+        int r = apa_write_attr_parts(part_name, &parts, overwrite_mode);
+        if (r > 0)
+            printf("Restored APA attribute files: %s\n", part_name);
+        else if (r == 0)
+            printf("Skipping existing APA attribute area: %s\n", part_name);
+        else
+            fprintf(stderr, "(!) Failed to restore APA attribute files on %s (%d)\n", part_name, r);
+    } else if (legacy_buf != NULL) {
+        int r = apa_write_attr(part_name, legacy_buf, legacy_size, overwrite_mode);
+        if (r > 0)
+            printf("Restored APA attribute area: %s (%zu bytes)\n", part_name, legacy_size);
+        else if (r == 0)
+            printf("Skipping existing APA attribute area: %s\n", part_name);
+        else
+            fprintf(stderr, "(!) Failed to restore APA attribute area on %s (%d)\n", part_name, r);
+    }
+
+    apa_attr_parts_free(&parts);
+    free(legacy_buf);
     return 0;
 }
 

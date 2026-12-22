@@ -4,13 +4,36 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define APA_ATTR_FILENAME ".apa_attr.bin"
-#define APA_PWD_FILENAME  ".apa_pwd.bin"
-#define APA_ATTR_MAX_SIZE 0x3FF000u /* 4 MiB - 4 KiB (8184 sectors) */
-#define APA_PWD_SIZE      16u       /* rpwd[8] at 0x30 + fpwd[8] at 0x38 */
-#define APA_HEADER_SIZE   1024u     /* 2 sectors */
-#define APA_MAGIC         0x00415041u /* "APA\0" */
-#define APA_PWD_OFFSET    0x30u
+#define APA_ATTR_FILENAME    ".apa_attr.bin"
+#define APA_PWD_FILENAME     ".apa_pwd.bin"
+#define APA_ATTR_SLOT_COUNT  6u
+#define APA_SYSCNF_FILENAME  ".apa_system.cnf"
+#define APA_ICONSYS_FILENAME ".apa_icon.sys"
+#define APA_LISTICO_FILENAME ".apa_list.ico"
+#define APA_DELICO_FILENAME  ".apa_del.ico"
+#define APA_ELF_FILENAME     ".apa_boot.kelf"
+#define APA_IOPRP_FILENAME   ".apa_ioprp.img"
+#define APA_ATTR_MAX_SIZE    0x3FF000u /* 4 MiB - 4 KiB (8184 sectors) */
+#define APA_PWD_SIZE         16u       /* rpwd[8] at 0x30 + fpwd[8] at 0x38 */
+#define APA_HEADER_SIZE      1024u     /* 2 sectors */
+#define APA_MAGIC            0x00415041u /* "APA\0" */
+#define APA_PWD_OFFSET       0x30u
+
+extern const char *const apa_attr_slot_names[APA_ATTR_SLOT_COUNT];
+
+typedef struct
+{
+    uint8_t *data[APA_ATTR_SLOT_COUNT];
+    size_t size[APA_ATTR_SLOT_COUNT];
+    uint32_t version;
+} apa_attr_parts_t;
+
+void apa_attr_parts_free(apa_attr_parts_t *parts);
+bool apa_is_meta_filename(const char *rel_path);
+int apa_attr_slot_from_filename(const char *rel_path);
+
+int apa_read_attr_parts(const char *part_name, apa_attr_parts_t *out);
+int apa_write_attr_parts(const char *part_name, const apa_attr_parts_t *parts, bool overwrite);
 
 typedef struct
 {
