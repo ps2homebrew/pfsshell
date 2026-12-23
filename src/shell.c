@@ -7,6 +7,7 @@
 
 #include "util.h"
 #include "iomanX_port.h"
+#include "apa_meta.h"
 #include "hl.h"
 
 unsigned int total_sectors = 0;
@@ -106,8 +107,14 @@ static int shell_loop(FILE *in, FILE *out, FILE *err,
                       int (*process)(void *data, int argc, char *argv[]),
                       void *data)
 {
-
+    context_t *ctx = (context_t *)data;
     char prompt[256] = {"> "};
+    if (ctx->setup) {
+        if (ctx->mount)
+            sprintf(prompt, "%s:%s# ", strchr(ctx->mount_point, ':') + 1, ctx->path);
+        else
+            sprintf(prompt, "# ");
+    }
     char *line = NULL;
     size_t len = 0;
 
@@ -171,7 +178,7 @@ static int do_df(context_t *ctx, int argc, char *argv[])
             fprintf(stderr, "(!) Unable to open %s: %s.\n", tmp, strerror(-dh));
             return (dh);
         }
-        while ((result = iomanX_dread(dh, &dirent)) && result != -1) {
+        while ((result = iomanX_dread(dh, &dirent)) > 0) {
             if (dirent.stat.mode != 0x0000 && dirent.stat.attr == 0) {
                 used_sectors += dirent.stat.private_1;
             }
@@ -289,7 +296,6 @@ static int do_initialize(context_t *ctx, int argc, char *argv[])
     }
 }
 
-/*
 static int do_mkpfs(context_t *ctx, int argc, char *argv[])
 {
 #define PFS_ZONE_SIZE 8192
@@ -305,7 +311,7 @@ static int do_mkpfs(context_t *ctx, int argc, char *argv[])
         fprintf(stderr, "(!) %s: %s.\n", tmp, strerror(-result));
     return (result);
 }
-*/
+
 
 /* PFS, CFS, HDL, REISER, EXT2, EXT2SWAP, MBR */
 
@@ -684,6 +690,130 @@ static int do_rmpart(context_t *ctx, int argc, char *argv[])
     return (result);
 }
 
+static int do_getapa(context_t *ctx, int argc, char *argv[])
+{
+    uint8_t *buf = NULL;
+    size_t size = 0;
+    int r = apa_read_attr(argv[1], &buf, &size);
+    if (r < 0) {
+        fprintf(stderr, "(!) %s: %s.\n", argv[1], strerror(-r));
+        return r;
+    }
+    if (r == 0 || !buf) {
+        fprintf(stderr, "(!) %s: no PS2ICON3D attribute area found.\n", argv[1]);
+        return -ENOENT;
+    }
+    FILE *f = fopen(argv[2], "wb");
+    if (!f) {
+        free(buf);
+        fprintf(stderr, "(!) %s: %s.\n", argv[2], strerror(errno));
+        return -errno;
+    }
+    size_t w = fwrite(buf, 1, size, f);
+    fclose(f);
+    free(buf);
+    if (w != size)
+        return -EIO;
+    printf("Saved %zu bytes to %s\n", size, argv[2]);
+    return 0;
+}
+
+static int do_putapa(context_t *ctx, int argc, char *argv[])
+{
+    FILE *f = fopen(argv[2], "rb");
+    if (!f) {
+        fprintf(stderr, "(!) %s: %s.\n", argv[2], strerror(errno));
+        return -errno;
+    }
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (sz <= 0 || (size_t)sz > APA_ATTR_MAX_SIZE) {
+        fclose(f);
+        fprintf(stderr, "(!) Invalid attribute area size: %ld\n", sz);
+        return -EINVAL;
+    }
+    uint8_t *buf = (uint8_t *)malloc((size_t)sz);
+    if (!buf) {
+        fclose(f);
+        return -ENOMEM;
+    }
+    size_t rlen = fread(buf, 1, (size_t)sz, f);
+    fclose(f);
+    if (rlen != (size_t)sz) {
+        free(buf);
+        return -EIO;
+    }
+    int r = apa_write_attr(argv[1], buf, (size_t)sz, true);
+    free(buf);
+    if (r < 0) {
+        fprintf(stderr, "(!) %s: %s.\n", argv[1], strerror(-r));
+        return r;
+    }
+    printf("Wrote %ld bytes to hdd0:%s attribute area\n", sz, argv[1]);
+    return 0;
+}
+
+static int do_getpwd(context_t *ctx, int argc, char *argv[])
+{
+    char dev[256];
+    iox_stat_t st;
+    snprintf(dev, sizeof(dev), "hdd0:%s", argv[1]);
+    int r = iomanX_getstat(dev, &st);
+    if (r < 0) {
+        fprintf(stderr, "(!) %s: %s.\n", dev, strerror(-r));
+        return r;
+    }
+    uint8_t pwd[APA_PWD_SIZE];
+    r = apa_read_pwd(st.private_5, pwd);
+    if (r < 0) {
+        fprintf(stderr, "(!) %s: failed to read APA passwords (%d).\n", dev, r);
+        return r;
+    }
+    FILE *f = fopen(argv[2], "wb");
+    if (!f) {
+        fprintf(stderr, "(!) %s: %s.\n", argv[2], strerror(errno));
+        return -errno;
+    }
+    size_t w = fwrite(pwd, 1, APA_PWD_SIZE, f);
+    fclose(f);
+    if (w != APA_PWD_SIZE)
+        return -EIO;
+    printf("Saved %u raw password bytes to %s\n", APA_PWD_SIZE, argv[2]);
+    return 0;
+}
+
+static int do_putpwd(context_t *ctx, int argc, char *argv[])
+{
+    FILE *f = fopen(argv[2], "rb");
+    if (!f) {
+        fprintf(stderr, "(!) %s: %s.\n", argv[2], strerror(errno));
+        return -errno;
+    }
+    uint8_t pwd[APA_PWD_SIZE];
+    size_t rlen = fread(pwd, 1, APA_PWD_SIZE, f);
+    fclose(f);
+    if (rlen != APA_PWD_SIZE) {
+        fprintf(stderr, "(!) %s: must be exactly %u bytes.\n", argv[2], APA_PWD_SIZE);
+        return -EINVAL;
+    }
+    char dev[256];
+    iox_stat_t st;
+    snprintf(dev, sizeof(dev), "hdd0:%s", argv[1]);
+    int r = iomanX_getstat(dev, &st);
+    if (r < 0) {
+        fprintf(stderr, "(!) %s: %s.\n", dev, strerror(-r));
+        return r;
+    }
+    r = apa_write_pwd(st.private_5, pwd, true);
+    if (r < 0) {
+        fprintf(stderr, "(!) %s: failed to write APA passwords (%d).\n", dev, r);
+        return r;
+    }
+    printf("Wrote %u raw password bytes to %s\n", APA_PWD_SIZE, dev);
+    return 0;
+}
+
 static int do_help(context_t *ctx, int argc, char *argv[])
 {
     fputs(
@@ -709,6 +839,10 @@ static int do_help(context_t *ctx, int argc, char *argv[])
         "rm <file_name> - delete a file;\n"
         "rename <curr_name> <new_name> - rename a file/dir/partition.\n"
         "rmpart <part_name> - remove partition (destructive).\n"
+        "getapa <part_name> <local_file> - dump PS2ICON3D attribute area (unmounted).\n"
+        "putapa <part_name> <local_file> - write PS2ICON3D attribute area (unmounted).\n"
+        "getpwd <part_name> <local_file> - dump raw 16-byte APA passwords (unmounted).\n"
+        "putpwd <part_name> <local_file> - write raw 16-byte APA passwords (unmounted).\n"
         "df - no mount: display free space on the whole HDD; mount: display free space on partition.\n"
         "exit/quit/bye - exits the program. (Do this before you unplug your HDD)\n",
         stderr);
@@ -734,7 +868,7 @@ static int exec(void *data, int argc, char *argv[])
         {"initialize", 0, need_device + need_no_mount, &do_initialize},
         {"initialize", 1, need_device + need_no_mount, &do_initialize},
         {"mkpart", 3, need_device, &do_mkpart},
-        /* {"mkpfs", 1, need_device, &do_mkpfs}, */
+        {"mkpfs", 1, need_device, &do_mkpfs},
         {"mount", 1, need_device + need_no_mount, &do_mount},
         {"umount", 0, need_device + need_mount, &do_umount},
         {"ls", 0, need_device, &do_ls},
@@ -747,6 +881,10 @@ static int exec(void *data, int argc, char *argv[])
         {"put", 1, need_device + need_mount, &do_put},
         {"rm", 1, need_device + need_mount, &do_rm},
         {"rmpart", 1, need_device, &do_rmpart},
+        {"getapa", 2, need_device + need_no_mount, &do_getapa},
+        {"putapa", 2, need_device + need_no_mount, &do_putapa},
+        {"getpwd", 2, need_device + need_no_mount, &do_getpwd},
+        {"putpwd", 2, need_device + need_no_mount, &do_putpwd},
         {"df", 0, need_device, &do_df},
         {"rename", 2, need_device, &do_rename},
         {"help", 0, no_req, &do_help},
@@ -770,7 +908,7 @@ static int exec(void *data, int argc, char *argv[])
     return (0);
 }
 
-int shell(FILE *in, FILE *out, FILE *err)
+int shell_main(int argc, char *argv[], FILE *in, FILE *out, FILE *err)
 {
     extern void atad_close(void); /* fake_sdk/atad.c */
     context_t ctx;
@@ -788,9 +926,28 @@ int shell(FILE *in, FILE *out, FILE *err)
         "\n",
         stderr);
 
+    if (argc > 1) {
+        const char *dev_path = argv[1];
+        if ((!strcmp(dev_path, "-d") || !strcmp(dev_path, "--device")) && argc > 2) {
+            dev_path = argv[2];
+        }
+        char *dev_argv[2];
+        dev_argv[0] = "device";
+        dev_argv[1] = (char *)dev_path;
+        int dev_res = do_device(&ctx, 2, dev_argv);
+        if (dev_res != 0) {
+            fprintf(err, "(!) Failed to open device: %s\n", dev_path);
+        }
+    }
+
     int result = shell_loop(in, out, err, &exec, &ctx);
     if (ctx.mount)
         do_umount(&ctx, 0, NULL);
     atad_close();
     return (result);
+}
+
+int shell(FILE *in, FILE *out, FILE *err)
+{
+    return shell_main(0, NULL, in, out, err);
 }

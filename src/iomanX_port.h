@@ -105,6 +105,15 @@ extern int _init_hdlfs(int argc, char *argv[]);
 // DEVCTL commands
 #define HDIOC_TOTALSECTOR 0x4802
 #define HDIOC_FREESECTOR  0x480A
+#define HDIOC_READSECTOR  0x6836
+#define HDIOC_WRITESECTOR 0x6837
+
+typedef struct
+{
+    uint32_t lba;
+    uint32_t size;
+    uint8_t data[];
+} hddAtaTransfer_t;
 
 // Arbitrarily-named commands
 #define HIOCTRANSFER     0x6832 // Used by PFS.IRX to read/write data

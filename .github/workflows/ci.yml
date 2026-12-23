@@ -79,7 +79,7 @@
         },
         {
           "name": "Run Test",
-          "run": "cd test\ntime ./pfsshell_test.tcl\n"
+          "run": "cd test\ntime expect ./pfsshell_test.tcl\n"
         },
         {
           "uses": "actions/upload-artifact@v4",
@@ -161,7 +161,7 @@
           "uses": "msys2/setup-msys2@v2",
           "with": {
             "msystem": "MINGW32",
-            "install": "base-devel git make texinfo patch binutils mpc-devel p7zip mingw-w64-i686-gcc\nmingw-w64-i686-cmake mingw-w64-i686-make mingw-w64-i686-meson\n",
+            "install": "base-devel git make texinfo patch binutils mpc-devel p7zip mingw-w64-i686-gcc\nmingw-w64-i686-cmake mingw-w64-i686-ninja mingw-w64-i686-meson\n",
             "update": true,
             "shell": "msys2 {0}"
           }
@@ -224,7 +224,7 @@
         },
         {
           "name": "Run Test",
-          "run": "cd test\ntime ./pfsshell_test.tcl\n"
+          "run": "cd test\ntime expect ./pfsshell_test.tcl\n"
         },
         {
           "uses": "actions/upload-artifact@v4",
